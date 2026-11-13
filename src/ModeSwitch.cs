@@ -1146,7 +1146,7 @@ class ModeSwitchApp : ApplicationContext
         tray.Visible = true;
         roomSound = new RoomSoundMenu(() => cfg.Get("tv.ip", ""), () => cfg.Get("avr.ip", ""), () => cfg.GetInt("avr.volume.max", 0),
                                       t => OpenTv(t, 5000), syncCtl);
-        hueMenu = new HueMenu(() => cfg.Get("hue.ip", ""), () => ReadReg("HueKey"), () => cfg.Get("hue.tv.group", "Bedroom"), syncCtl);
+        hueMenu = new HueMenu(() => cfg.Get("hue.ip", ""), () => ReadReg("HueKey"), () => cfg.Get("hue.tv.group", "Bedroom"), OpenHueSyncApp, syncCtl);
         // Left-click opens the same menu as right-click. Nothing switches on a click by itself, so a
         // stray click can't change modes (and GPU scheduling) by accident. NotifyIcon only opens
         // its menu on right-click; its private ShowContextMenu positions it the same way.
@@ -2659,6 +2659,11 @@ class ModeSwitchApp : ApplicationContext
         // 3. Power off the other room. Subwoofer before the receiver, again against thumps.
         if (theatre)
         {
+            if (room == "tv")
+            {
+                string syncLine = StopHueSync();
+                if (syncLine != null) { log.AppendLine(syncLine); timed("hue sync"); }
+            }
             if (tvIp.Length > 0) { log.AppendLine(TvOff(tvIp)); timed("tv off"); }
         }
         else
@@ -3175,6 +3180,45 @@ class ModeSwitchApp : ApplicationContext
         if (ip.Length == 0 || key == null) return "Hue lights FAILED: pair the bridge first (Room setup > Pair Hue bridge)";
         string err = Hue.SaveLights(ip, key, group);
         return err == null ? "Hue lights saved: " + group : "Hue lights FAILED: " + err;
+    }
+
+    // "Lights > TV sync > Open Hue Sync on the TV" (runs on the Lights menu's worker thread). The TV
+    // app is the only one that can start its sync, so this brings it up for the remote's OK.
+    string OpenHueSyncApp()
+    {
+        string ip = cfg.Get("tv.ip", ""), app = cfg.Get("hue.tv.syncapp", "com.lighting.huesync");
+        if (ip.Length == 0) return "tv.ip isn't set";
+        if (!LgTv.IsUp(ip, 1500)) return "the TV is off or not reachable";
+        try
+        {
+            using (var tv = new LgTv(ip))
+            {
+                string err = OpenTv(tv, 5000);
+                if (err == null) err = tv.LaunchApp(app);
+                WriteLog("hue sync", err == null ? "Opened Hue Sync on the TV" : "Opening Hue Sync on the TV FAILED: " + err);
+                return err;
+            }
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+
+    // Leaving the TV room: stops a sync to the TV room's lights (the TV is about to go off), so they
+    // go back to how they were. Returns a log line, or null when nothing was syncing.
+    string StopHueSync()
+    {
+        string ip = cfg.Get("hue.ip", ""), key = ReadReg("HueKey"), group = cfg.Get("hue.tv.group", "Bedroom");
+        if (ip.Length == 0 || key == null || group.Length == 0 || !cfg.GetBool("hue.tv.stopsync", true)) return null;
+        List<HueSyncArea> areas;
+        string err = Hue.ReadSync(ip, key, group, out areas);
+        if (err != null) return "Hue sync FAILED: " + err;
+        var lines = new List<string>();
+        foreach (HueSyncArea a in areas)
+        {
+            if (!a.Active || !a.InRoom) continue;
+            string e = Hue.StopSync(ip, key, a.Id);
+            lines.Add(e == null ? "Hue sync stopped: " + a.Name : "Hue sync stop FAILED (" + a.Name + "): " + e);
+        }
+        return lines.Count > 0 ? string.Join("\n", lines.ToArray()) : null;
     }
 
     // Returns a log line, or null when Hue isn't set up.

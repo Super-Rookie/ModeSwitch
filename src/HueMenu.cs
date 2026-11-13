@@ -10,6 +10,7 @@ using System.Windows.Forms;
 sealed class HueMenu
 {
     readonly Func<string> ip, key, groupName;
+    readonly Func<string> openSyncApp;        // opens Hue Sync on the TV; null on success, else why not
     readonly Control ui;                      // marshals results back to the UI thread
 
     // All bridge calls run on one worker thread, in order, so slider moves never overlap.
@@ -25,9 +26,9 @@ sealed class HueMenu
     bool anyOn, ready;
     string[] lit = new string[0];             // the lights that are on: the slider changes only these
 
-    public HueMenu(Func<string> ip, Func<string> key, Func<string> groupName, Control ui)
+    public HueMenu(Func<string> ip, Func<string> key, Func<string> groupName, Func<string> openSyncApp, Control ui)
     {
-        this.ip = ip; this.key = key; this.groupName = groupName; this.ui = ui;
+        this.ip = ip; this.key = key; this.groupName = groupName; this.openSyncApp = openSyncApp; this.ui = ui;
         var worker = new Thread(() =>
         {
             foreach (Action job in jobs.GetConsumingEnumerable())
@@ -95,6 +96,8 @@ sealed class HueMenu
         List<HueLight> lights;
         List<KeyValuePair<string, string>> scenes;
         string err = Hue.ReadGroup(ip(), key(), name, out g, out lights, out scenes);
+        List<HueSyncArea> areas = null;
+        string syncErr = err == null ? Hue.ReadSync(ip(), key(), name, out areas) : null;
         Ui(() =>
         {
             if (header == null) return;
@@ -120,15 +123,16 @@ sealed class HueMenu
                 slider.Enabled = false;
                 value.Text = "";
             }
-            ShowLists(lights, scenes);
+            ShowLists(lights, scenes, areas, syncErr);
         });
     }
 
-    void ShowLists(List<HueLight> lights, List<KeyValuePair<string, string>> scenes)
+    void ShowLists(List<HueLight> lights, List<KeyValuePair<string, string>> scenes, List<HueSyncArea> areas, string syncErr)
     {
         foreach (ToolStripItem old in listed) root.DropDownItems.Remove(old);
         listed.Clear();
         string g = group;
+        Add(SyncMenu(areas, syncErr));
         if (scenes.Count > 0)
         {
             var sceneMenu = new ToolStripMenuItem("Scenes");
@@ -146,13 +150,74 @@ sealed class HueMenu
         }
     }
 
+    // "TV sync": whether an entertainment area of this room is syncing, opening the TV's Hue Sync app
+    // (starting a sync is only possible in that app), and stopping a sync.
+    ToolStripMenuItem SyncMenu(List<HueSyncArea> areas, string err)
+    {
+        var shown = new List<HueSyncArea>();
+        if (areas != null)
+        {
+            foreach (HueSyncArea a in areas) if (a.InRoom) shown.Add(a);
+            if (shown.Count == 0) shown.AddRange(areas);      // none shares this room's lights: show them all
+        }
+        bool syncing = shown.Exists(a => a.Active);
+        var item = new ToolStripMenuItem(err != null ? "TV sync: ?" : syncing ? "TV sync: on" : "TV sync: off") { Checked = syncing };
+        var sub = item.DropDownItems;
+        if (err != null) sub.Add(RoomSoundMenu.Header("Sync: " + err));
+        else if (shown.Count == 0) sub.Add(RoomSoundMenu.Header("No entertainment area on the bridge (set one up in the Hue app)"));
+        else
+            foreach (HueSyncArea a in shown)
+                sub.Add(RoomSoundMenu.Header(a.Name + ": " + (a.Active ? "syncing" + (a.Owner != null ? " (" + a.Owner + ")" : "") : "not syncing")));
+        sub.Add(new ToolStripSeparator());
+        sub.Add(new ToolStripMenuItem("Open Hue Sync on the TV", null, (s, e) => Run(() => Result(openSyncApp(), "open Hue Sync"))));
+        foreach (HueSyncArea a in shown)
+        {
+            if (!a.Active) continue;
+            string id = a.Id, name = a.Name;
+            sub.Add(new ToolStripMenuItem(shown.Count > 1 ? "Stop sync: " + name : "Stop sync", null, (s, e) => Run(() =>
+            {
+                string e2 = Hue.StopSync(ip(), key(), id);
+                if (e2 != null) Result(e2, "stop sync"); else Read();
+            })));
+        }
+        // The tick: stops a sync that's running, or opens the TV app to start one.
+        if (err == null)
+        {
+            var active = shown.FindAll(a => a.Active).ConvertAll(a => a.Id);
+            OnTickClick(item, () => Run(() =>
+            {
+                if (active.Count == 0) { Result(openSyncApp(), "open Hue Sync"); return; }
+                string e2 = null;
+                foreach (string id in active) e2 = Hue.StopSync(ip(), key(), id) ?? e2;
+                if (e2 != null) Result(e2, "stop sync"); else Read();
+            }));
+        }
+        return item;
+    }
+
+    // Clicking the tick of an item that has its own submenu toggles it, as on a plain item. (The
+    // tick sits in the item's left margin, about as wide as the item is tall.)
+    static void OnTickClick(ToolStripMenuItem item, Action toggle)
+    {
+        item.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left && e.X < item.Height + 2) toggle(); };
+    }
+
     // One light's own submenu: on/off, and whichever colours the light can show.
     ToolStripMenuItem LightMenu(HueLight l)
     {
         var item = new ToolStripMenuItem(l.Reachable ? l.Name : l.Name + " (no power)") { Checked = l.On, Enabled = l.Reachable };
         var sub = item.DropDownItems;
-        bool on = !l.On;
-        sub.Add(new ToolStripMenuItem("On", null, (s, e) => Run(() => Result(Hue.SetLight(ip(), key(), l.Id, on), l.Name))) { Checked = l.On });
+        Action toggle = () =>
+        {
+            bool on = !item.Checked;
+            Run(() =>
+            {
+                string err = Hue.SetLight(ip(), key(), l.Id, on);
+                if (err != null) Result(err, l.Name); else Read();   // re-read: the slider and "On" follow which lights are lit
+            });
+        };
+        sub.Add(new ToolStripMenuItem("On", null, (s, e) => toggle()) { Checked = l.On });
+        if (l.Reachable) OnTickClick(item, toggle);
         if (l.HasColour)
             sub.Add(new ToolStripMenuItem("Colour...", null, (s, e) => Ui(() => PickColour(l))));
         if (l.HasWhite)

@@ -223,6 +223,13 @@ sealed class LgTv : IDisposable
         return Call("ssap://system.notifications/createToast", new Dictionary<string, object> { { "message", text } }, out r);
     }
 
+    // Opens an installed app by its id (listLaunchPoints shows them), e.g. com.lighting.huesync.
+    public string LaunchApp(string appId)
+    {
+        Dictionary<string, object> r;
+        return Call("ssap://system.launcher/launch", new Dictionary<string, object> { { "id", appId } }, out r);
+    }
+
     // ---- sound ----
     // getVolume answers {volume, muted} on webOS 4.x and {volumeStatus: {volume, muteStatus}} on 5+.
     public string GetVolume(out int volume, out bool muted)
@@ -711,6 +718,15 @@ sealed class HueLight
     public double X = 0.3127, Y = 0.329;      // its current colour (CIE xy); starts as plain white
 }
 
+// An entertainment area: the lights a Hue Sync app (TV, PC, Sync Box) streams colours to.
+sealed class HueSyncArea
+{
+    public string Id, Name;                   // the bridge's v1 group id and the area's name
+    public bool Active;                       // an app is syncing to it right now
+    public string Owner;                      // the syncing app's name, when the bridge says
+    public bool InRoom;                       // shares lights with hue.tv.group
+}
+
 static class Hue
 {
     const string SceneName = "ModeSwitch TV";
@@ -942,6 +958,120 @@ static class Hue
         object r;
         int type;
         return Call(ip, "PUT", "/" + key + "/groups/" + group + "/action", new Dictionary<string, object> { { "scene", scene } }, out r, out type);
+    }
+
+    // ---- sync (entertainment areas) ----
+    // Only the app that syncs can start a sync: it streams the colours to the bridge itself. Any app
+    // can see that an area is syncing, and stop it.
+    public static string ReadSync(string ip, string key, string roomName, out List<HueSyncArea> areas)
+    {
+        object groups, config;
+        int type;
+        areas = new List<HueSyncArea>();
+        string err = Call(ip, "GET", "/" + key + "/groups", null, out groups, out type);
+        if (err != null) return err;
+        var all = groups as Dictionary<string, object>;
+        if (all == null) return "the bridge sent no rooms";
+
+        var roomLights = new HashSet<string>();
+        foreach (var g in all)
+            if (roomName.Equals(Json.Get(g.Value, "name") as string, StringComparison.OrdinalIgnoreCase) && Json.Get(g.Value, "lights") is object[])
+                foreach (object l in (object[])Json.Get(g.Value, "lights")) roomLights.Add(Convert.ToString(l));
+
+        // The names apps registered with ("Hue Sync#...") - older bridges list them, newer ones may not.
+        var apps = new Dictionary<string, string>();
+        if (Call(ip, "GET", "/" + key + "/config", null, out config, out type) == null && Json.Get(config, "whitelist") is Dictionary<string, object>)
+            foreach (var w in (Dictionary<string, object>)Json.Get(config, "whitelist"))
+                apps[w.Key] = Convert.ToString(Json.Get(w.Value, "name"));
+
+        foreach (var g in all)
+        {
+            if ((Json.Get(g.Value, "type") as string) != "Entertainment") continue;
+            string owner = Json.Get(g.Value, "stream", "owner") as string, ownerName;
+            var area = new HueSyncArea
+            {
+                Id = g.Key,
+                Name = Convert.ToString(Json.Get(g.Value, "name")),
+                Active = true.Equals(Json.Get(g.Value, "stream", "active")),
+                Owner = owner != null && apps.TryGetValue(owner, out ownerName) ? ownerName : null
+            };
+            if (Json.Get(g.Value, "lights") is object[])
+                foreach (object l in (object[])Json.Get(g.Value, "lights")) area.InRoom |= roomLights.Contains(Convert.ToString(l));
+            areas.Add(area);
+        }
+        areas.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return null;
+    }
+
+    // Stops whichever app is syncing to the area; the lights go back to how they were before.
+    // The v2 API (HTTPS) can stop another app's sync; the v1 call is the fallback for old bridges.
+    public static string StopSync(string ip, string key, string areaId)
+    {
+        string v2err;
+        object list;
+        v2err = CallV2(ip, key, "GET", "/resource/entertainment_configuration", null, out list);
+        if (v2err == null)
+        {
+            var data = Json.Get(list, "data") as object[];
+            if (data != null)
+                foreach (object c in data)
+                    if ((Json.Get(c, "id_v1") as string) == "/groups/" + areaId)
+                    {
+                        object r;
+                        return CallV2(ip, key, "PUT", "/resource/entertainment_configuration/" + Json.Get(c, "id"), new Dictionary<string, object> { { "action", "stop" } }, out r);
+                    }
+        }
+        object res;
+        int type;
+        string v1err = Call(ip, "PUT", "/" + key + "/groups/" + areaId, new Dictionary<string, object> { { "stream", new Dictionary<string, object> { { "active", false } } } }, out res, out type);
+        return v1err == null ? null : v2err != null ? v2err + "; " + v1err : v1err;
+    }
+
+    // The bridge's CLIP v2 API. It only answers over HTTPS, with a certificate the bridge signs itself
+    // (issued by Philips Hue's own root), so that's what is accepted - for this bridge only.
+    static string CallV2(string ip, string key, string method, string path, object body, out object result)
+    {
+        result = null;
+        try
+        {
+            // The bridge only speaks TLS 1.2; .NET leaves it off for an exe built without a target framework.
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            var req = (HttpWebRequest)WebRequest.Create("https://" + ip + "/clip/v2" + path);
+            req.Method = method;
+            req.Timeout = 5000;
+            req.ReadWriteTimeout = 5000;
+            req.Headers["hue-application-key"] = key;
+            req.ServerCertificateValidationCallback = (sender, cert, chain, errors) =>
+                errors == System.Net.Security.SslPolicyErrors.None || (cert != null &&
+                (cert.Issuer.IndexOf("Philips Hue", StringComparison.OrdinalIgnoreCase) >= 0 || cert.Issuer.IndexOf("root-bridge", StringComparison.OrdinalIgnoreCase) >= 0 || cert.Issuer == cert.Subject));
+            if (body != null)
+            {
+                req.ContentType = "application/json";
+                byte[] b = Encoding.UTF8.GetBytes(Json.Write(body));
+                using (var s = req.GetRequestStream()) s.Write(b, 0, b.Length);
+            }
+            string text;
+            using (var resp = req.GetResponse())
+            using (var r = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) text = r.ReadToEnd();
+            result = new JavaScriptSerializer().DeserializeObject(text);
+            var errs = Json.Get(result, "errors") as object[];
+            return errs != null && errs.Length > 0 ? Convert.ToString(Json.Get(errs[0], "description")) : null;
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null)
+                try
+                {
+                    using (var r = new StreamReader(ex.Response.GetResponseStream(), Encoding.UTF8))
+                    {
+                        var errs = Json.Get(new JavaScriptSerializer().DeserializeObject(r.ReadToEnd()), "errors") as object[];
+                        if (errs != null && errs.Length > 0) return Convert.ToString(Json.Get(errs[0], "description"));
+                    }
+                }
+                catch { }
+            return ex.Message;
+        }
+        catch (Exception ex) { return ex.Message; }
     }
 
     // saved = false when SaveLights hasn't been run for this group yet.
