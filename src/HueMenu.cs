@@ -133,6 +133,21 @@ sealed class HueMenu
         listed.Clear();
         string g = group;
         Add(SyncMenu(areas, syncErr));
+        // The TV room's default: what switching from Theatre to TV puts the lights back to.
+        Add(new ToolStripMenuItem("Default", null, (s, e) => Run(() =>
+        {
+            bool saved;
+            string err = Hue.RecallLights(ip(), key(), groupName(), out saved);
+            if (err != null) Result(err, "default");
+            else if (!saved) Result("none saved yet (Save as default)", "default");
+            else Read();
+        })) { ToolTipText = "The lights as they were saved for the TV room" });
+        Add(new ToolStripMenuItem("Save as default", null, (s, e) => Run(() =>
+        {
+            string err = Hue.SaveLights(ip(), key(), groupName());
+            if (err != null) Result(err, "save default");
+            else Ui(() => { if (header != null) header.Text = "Lights: saved as the TV room's default"; });
+        })) { ToolTipText = "The lights as they are now become the TV room's default" });
         if (scenes.Count > 0)
         {
             var sceneMenu = new ToolStripMenuItem("Scenes");

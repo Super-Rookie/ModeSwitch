@@ -869,7 +869,7 @@ static class Hue
         var found = r as Dictionary<string, object>;
         if (found != null)
             foreach (var s in found)
-                if ((Json.Get(s.Value, "group") as string) == group)
+                if ((Json.Get(s.Value, "group") as string) == group && (Json.Get(s.Value, "name") as string) != SceneName)   // that one is the menu's "Default"
                     scenes.Add(new KeyValuePair<string, string>(s.Key, Convert.ToString(Json.Get(s.Value, "name"))));
         scenes.Sort((a, b) => string.Compare(a.Value, b.Value, StringComparison.OrdinalIgnoreCase));
         return null;
