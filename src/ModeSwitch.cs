@@ -2628,6 +2628,16 @@ class ModeSwitchApp : ApplicationContext
         //    can do that while the receiver starts (or waits for the remote). Receiver before the
         //    subwoofer, so the sub doesn't thump while the receiver's amp starts.
         int waitSec = theatre ? 60 : 45;    // for the room's display to appear (projector warm-up)
+
+        // Going to TV: the lights first, so the room is lit straight away rather than after the
+        // TV and display have come up. Only when arriving from the Theatre room, so re-selecting TV
+        // leaves the lights alone.
+        if (!theatre && room != "tv")
+        {
+            string hueLine = RecallHueLights();
+            if (hueLine != null) { log.AppendLine(hueLine); timed("hue"); }
+        }
+
         if (theatre)
         {
             if (pjIp.Length > 0)
@@ -2681,14 +2691,6 @@ class ModeSwitchApp : ApplicationContext
                 log.AppendLine(e == null ? "Receiver: off" : "Receiver FAILED: " + e);
             }
             timed("devices off");
-
-            // Only when arriving from the Theatre room, so re-selecting TV leaves the lights alone.
-            if (room != "tv")
-            {
-                string hueLine = RecallHueLights();
-                if (hueLine != null) log.AppendLine(hueLine);
-                timed("hue");
-            }
         }
 
         room = target;
