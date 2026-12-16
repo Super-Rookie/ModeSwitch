@@ -386,6 +386,13 @@ anything by itself, so a stray click can't change modes (and GPU scheduling) by 
   - **Refresh rate**: a submenu per display, listing every rate at its current resolution
   - **HDR**: current state, with each display listed and ticked if HDR is on; click one to toggle it
   - **Sound**: the current output and format, with the four presets underneath; the active one is ticked
+  - **madVR stutter guard (every 30 min)**: ticked while it's on. In fullscreen windowed mode,
+    madVR can start showing one frame a refresh late every second after about 35 minutes, until
+    Windows composes the screen again (going windowed clears it, and doing that before it starts
+    pushes it back). While MPC-HC is the fullscreen foreground window, the guard covers its screen
+    with an invisible, click-through window for a second every 30 minutes, so Windows composes
+    briefly. MPC-HC keeps focus and is back on top when the window closes. Each cover is written
+    to the log. Off by default.
   - Reboot now (only while a reboot is pending)
   - **NVIDIA Control Panel** and **Windows display settings**, opened as your normal user (not elevated)
   - **Settings…**: the picture settings window (see [Settings window](#settings-window-picture))
@@ -452,6 +459,8 @@ these files.
 | `display.<room>.<mode>` | the same for one room, on that room's display, winning over `display.<mode>`; `@120` changes only the refresh rate (e.g. `display.tv.game = @120`) |
 | `reminder.<mode>` | a line added to that mode's notification, for things the app can't do itself |
 | `<key>.3d` | any Movie key with `.3d` instead of `.movie`, to make 3D Movie differ from Movie |
+| `madvr.guard`, `madvr.guard.minutes`, `madvr.guard.holdms` | the madVR stutter guard: on/off, how often (default 30 minutes of fullscreen) and how long the invisible window stays (default 1000 ms) |
+| `madvr.guard.players` | process names the guard watches, comma-separated, matched from the start (default `mpc-hc`, which covers `mpc-hc64`) |
 | `log.maxkb` | log size limit before it rotates to `ModeSwitch.old.log` |
 | `open.nvcp`, `open.display` | what the menu shortcuts open: NVIDIA Control Panel's Store app ID, and a `ms-settings:` page |
 
@@ -552,6 +561,7 @@ no SDK or Visual Studio is needed. The source avoids C# 6+ syntax for that reaso
 | `src\Room.cs` | TV / receiver / Tapo plug control, and which display Windows uses |
 | `src\RoomSound.cs` | the Volume submenu |
 | `src\HueMenu.cs` | the Lights submenu |
+| `src\MadvrGuard.cs` | the madVR stutter guard |
 | `src\Picture.cs` | projector picture items, and GPU colour (gamma ramp, vibrance, hue) |
 | `src\Settings.cs` | the Settings window |
 | `src\NvProbe.cs` | read-only dump of sync-related NVIDIA driver profile settings |

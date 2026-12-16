@@ -1156,6 +1156,9 @@ class ModeSwitchApp : ApplicationContext
             var show = typeof(NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             if (show != null) show.Invoke(tray, null);
         };
+        madvrGuard = new MadvrGuard(() => cfg.GetBool("madvr.guard", false), () => GuardMinutes(),
+                                    () => cfg.GetInt("madvr.guard.holdms", 1000), () => cfg.Get("madvr.guard.players", "mpc-hc"),
+                                    text => WriteLog("madvr stutter guard", text));
         BuildMenu();
         UpdateIcon();
         CheckDriverVersion();
@@ -1652,6 +1655,15 @@ class ModeSwitchApp : ApplicationContext
         menu.Items.Add(BuildSoundMenu());
         var pjMenu = BuildProjectorMenu();
         if (pjMenu != null) menu.Items.Add(pjMenu);
+        bool guardOn = cfg.GetBool("madvr.guard", false);
+        var guard = new ToolStripMenuItem("madVR stutter guard (every " + GuardMinutes() + " min)", null, (s, e) =>
+        {
+            cfg.SaveSettings(new Dictionary<string, string> { { "madvr.guard", guardOn ? "off" : "on" } });
+            Notify(guardOn ? "madVR stutter guard off"
+                : "madVR stutter guard on: while MPC-HC is fullscreen, an invisible window covers the screen for a moment every " + GuardMinutes() + " minutes", false);
+        });
+        guard.Checked = guardOn;
+        menu.Items.Add(guard);
         menu.Items.Add(new ToolStripSeparator());
 
         if (rebootPending) menu.Items.Add(new ToolStripMenuItem("Reboot now", null, (s, e) => Reboot()));
@@ -3273,6 +3285,8 @@ class ModeSwitchApp : ApplicationContext
     // The "Volume" submenu (TV and receiver volume, TV sound output).
     RoomSoundMenu roomSound;
     HueMenu hueMenu;
+    MadvrGuard madvrGuard;               // madVR stutter guard (MadvrGuard.cs)
+    int GuardMinutes() { return Math.Max(1, cfg.GetInt("madvr.guard.minutes", 30)); }
 
     // "Room setup > Subwoofer": one item, ticked while the sub is on; a click switches it over.
     // The plug's state is read in the background when Room setup opens (a Tapo login takes ~1 s).
